@@ -13,7 +13,7 @@ class GeminiGenerationService
 
     public function __construct()
     {
-        $this->apiKey = env('GEMINI_API_KEY');
+        $this->apiKey = env('GEMINI_API_KEY') ?? '';
         $model = 'gemini-2.5-flash'; 
         
         $this->apiUrl = "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$this->apiKey}";
