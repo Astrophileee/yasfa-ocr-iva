@@ -336,20 +336,27 @@
                 const safeValue = (value || '').toString()
                     .replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-                const isLongText = safeValue.length > 70 || fieldName.includes('Kesimpulan') || fieldName.includes('Pernyataan') || fieldName.includes('Catatan');
+                const isLongText = fieldName.includes('Daftar') || 
+                                   fieldName.includes('Kesimpulan') || 
+                                   fieldName.includes('Waris') || 
+                                   safeValue.length > 60 || 
+                                   safeValue.includes('\n');
+
+                const lineCount  = safeValue.split('\n').length;
+                const dynamicRows = Math.min(12, Math.max(5, lineCount + 1));
 
                 const inputControl = isLongText
                     ? `<textarea id="${inputId}"
-                            name="ocr_data[${docName}][${fieldName}]"
-                            rows="3"
-                            class="w-full px-3 py-2 border ${borderCls} rounded text-sm transition-colors"
-                            oninput="this.classList.remove('border-red-400','bg-red-50'); this.classList.add('border-green-400','bg-green-50');">${safeValue}</textarea>`
+                        name="ocr_data[${docName}][${fieldName}]"
+                        rows="${dynamicRows}"
+                        class="w-full px-3 py-2 border ${borderCls} rounded text-sm transition-colors font-sans whitespace-pre-wrap leading-relaxed"
+                        oninput="this.classList.remove('border-red-400','bg-red-50'); this.classList.add('border-green-400','bg-green-50');">${safeValue}</textarea>`
                     : `<input type="text"
-                            id="${inputId}"
-                            name="ocr_data[${docName}][${fieldName}]"
-                            value="${safeValue}"
-                            class="w-full px-3 py-2 border ${borderCls} rounded text-sm transition-colors"
-                            oninput="this.classList.remove('border-red-400','bg-red-50'); this.classList.add('border-green-400','bg-green-50');">`;
+                        id="${inputId}"
+                        name="ocr_data[${docName}][${fieldName}]"
+                        value="${safeValue}"
+                        class="w-full px-3 py-2 border ${borderCls} rounded text-sm transition-colors"
+                        oninput="this.classList.remove('border-red-400','bg-red-50'); this.classList.add('border-green-400','bg-green-50');">`;
 
                 fieldHtml += `
                     <div>

@@ -177,6 +177,18 @@ INSTRUKSI PENTING:
    JANGAN ekstrak NPWP dari field "NPWP Wajib Pajak" atau "No. NPWP" yang tercantum
    di dalam dokumen STTS, SPPT PBB, SSB, atau dokumen pajak lainnya —
    itu bukan kartu NPWP, melainkan hanya referensi nomor di dokumen tersebut.
+10. KHUSUS SURAT KETERANGAN WARIS: Untuk field "Daftar Ahli Waris", tuliskan SETIAP AHLI WARIS DALAM BARIS BARU (dipisahkan karakter newline \n).
+    Cantumkan SELURUH DATA DIRI yang ada di dokumen untuk masing-masing ahli waris:
+    - Nomor urut & Nama Lengkap
+    - NIK (jika tercantum)
+    - Tempat & Tanggal Lahir (jika ada)
+    - Alamat / Tempat Tinggal (jika ada)
+    - Status/Keterangan Khusus yang SANGAT PENTING (misalnya: "(Telah Meninggal Dunia pada tanggal ...)", "(Anak Kandung)", "(Istri/Suami)").
+    CONTOH FORMAT DAFTAR AHLI WARIS:
+    1. ACENG KURNIA — NIK: 3203..., TTL: Cianjur, 20 Juni 1960, Alamat: Kp. Simpang
+    2. EDI KUSWARA (Telah Meninggal Dunia pada tanggal 10 Mei 2015) — NIK: 3203...
+    3. ATIK KURNIASIH — NIK: 3203...
+    JANGAN menggabungkan daftar ahli waris dalam 1 baris tanpa newline!
 
 Kembalikan HANYA JSON valid dengan struktur berikut (isi hanya dokumen yang ADA di halaman ini):
 
@@ -262,14 +274,8 @@ Kembalikan HANYA JSON valid dengan struktur berikut (isi hanya dokumen yang ADA 
     "Nomor Surat Waris": "",
     "Nama Pewaris": "",
     "Tanggal Meninggal Pewaris": "",
-    "Daftar Ahli Waris": [
-      {
-        "Nama": "",
-        "NIK": "",
-        "Hubungan": ""
-      }
-    ],
-    "Kesimpulan / Pernyataan Waris": "",
+    "Daftar Ahli Waris": "",
+    "Kesimpulan Waris": "",
     "Disahkan Oleh": "",
     "Tanggal Surat": ""
   },
@@ -419,41 +425,6 @@ PROMPT;
                         $label = "Anggota {$num}";
                         if (!empty($hub)) $label .= " ({$hub})";
                         $docData[$label] = trim("{$nama}" . (!empty($nik) ? " — {$nik}" : ''));
-                    }
-                }
-            }
-
-            // Khusus Surat Keterangan Waris: flatten array / teks Daftar Ahli Waris menjadi Ahli Waris 1, Ahli Waris 2, dst
-            if ($docType === 'Surat Keterangan Waris' && isset($docData['Daftar Ahli Waris'])) {
-                $waris = $docData['Daftar Ahli Waris'];
-                unset($docData['Daftar Ahli Waris']);
-
-                if (is_array($waris)) {
-                    $count = 1;
-                    foreach ($waris as $item) {
-                        if (is_array($item)) {
-                            $nama = $item['Nama'] ?? '';
-                            $nik  = $item['NIK'] ?? '';
-                            $hub  = $item['Hubungan'] ?? $item['Hubungan/Keterangan'] ?? $item['Keterangan'] ?? '';
-                            $val  = trim("{$nama}" . (!empty($nik) ? " — NIK: {$nik}" : '') . (!empty($hub) ? " ({$hub})" : ''));
-                        } else {
-                            $val = trim(preg_replace('/^\d+[\.\)]\s*/', '', (string)$item));
-                        }
-
-                        if (!empty($val)) {
-                            $docData["Ahli Waris {$count}"] = $val;
-                            $count++;
-                        }
-                    }
-                } elseif (is_string($waris)) {
-                    $lines = preg_split('/\r\n|\r|\n/', $waris);
-                    $count = 1;
-                    foreach ($lines as $line) {
-                        $cleanLine = trim(preg_replace('/^\d+[\.\)]\s*/', '', $line));
-                        if (!empty($cleanLine)) {
-                            $docData["Ahli Waris {$count}"] = $cleanLine;
-                            $count++;
-                        }
                     }
                 }
             }
@@ -623,6 +594,18 @@ INSTRUKSI PENTING:
 8. Untuk NOP SPPT: format XX.XX.XXX.XXX.XXX-XXXX.X (biasanya 18 digit dengan titik-strip)
 9. KHUSUS NPWP: Ekstrak data NPWP HANYA jika ada KARTU NPWP FISIK (logo npwp/DJP).
    JANGAN ekstrak NPWP dari field "NPWP Wajib Pajak" di dalam STTS, SPPT PBB, atau dokumen pajak lainnya.
+10. KHUSUS SURAT KETERANGAN WARIS: Untuk field "Daftar Ahli Waris", tuliskan SETIAP AHLI WARIS DALAM BARIS BARU (dipisahkan karakter newline \n).
+    Cantumkan SELURUH DATA DIRI yang ada di dokumen untuk masing-masing ahli waris:
+    - Nomor urut & Nama Lengkap
+    - NIK (jika tercantum)
+    - Tempat & Tanggal Lahir (jika ada)
+    - Alamat / Tempat Tinggal (jika ada)
+    - Status/Keterangan Khusus yang SANGAT PENTING (misalnya: "(Telah Meninggal Dunia pada tanggal ...)", "(Anak Kandung)", "(Istri/Suami)").
+    CONTOH FORMAT DAFTAR AHLI WARIS:
+    1. ACENG KURNIA — NIK: 3203..., TTL: Cianjur, 20 Juni 1960, Alamat: Kp. Simpang
+    2. EDI KUSWARA (Telah Meninggal Dunia pada tanggal 10 Mei 2015) — NIK: 3203...
+    3. ATIK KURNIASIH — NIK: 3203...
+    JANGAN menggabungkan daftar ahli waris dalam 1 baris tanpa newline!
 
 Kembalikan HANYA JSON valid dengan struktur berikut:
 
@@ -708,14 +691,8 @@ Kembalikan HANYA JSON valid dengan struktur berikut:
     "Nomor Surat Waris": "",
     "Nama Pewaris": "",
     "Tanggal Meninggal Pewaris": "",
-    "Daftar Ahli Waris": [
-      {
-        "Nama": "",
-        "NIK": "",
-        "Hubungan": ""
-      }
-    ],
-    "Kesimpulan / Pernyataan Waris": "",
+    "Daftar Ahli Waris": "",
+    "Kesimpulan Waris": "",
     "Disahkan Oleh": "",
     "Tanggal Surat": ""
   },
