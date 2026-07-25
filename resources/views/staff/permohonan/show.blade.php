@@ -243,20 +243,42 @@
         barEl.style.width = '40%';
 
         try {
+            // Timeout 100 detik — Gemini Vision butuh waktu lebih lama dari Tesseract
+            const controller = new AbortController();
+            const timeoutId  = setTimeout(() => controller.abort(), 100000);
+
             const req = await fetch("{{ route('ocr.process') }}", {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrfToken },
                 body: JSON.stringify({ file_path: pathLokalPdf, page_number: halaman }),
+                signal: controller.signal,
             });
+            clearTimeout(timeoutId);
+
+            // Cek apakah server kembalikan JSON atau HTML (misal: error Laravel)
+            const contentType = req.headers.get('Content-Type') || '';
+            if (!contentType.includes('application/json')) {
+                const htmlText = await req.text();
+                console.error(`Halaman ${halaman} — Server kembalikan non-JSON:`, htmlText.substring(0, 300));
+                throw new Error(`Server error (HTTP ${req.status}). Cek log Laravel.`);
+            }
+
             const res = await req.json();
 
             if (res.status === 'success') {
                 const foundDocs = res.data || {};
                 for (const [docName, fields] of Object.entries(foundDocs)) {
                     if (!kumpulanDataOcr[docName]) kumpulanDataOcr[docName] = {};
-                    Object.assign(kumpulanDataOcr[docName], fields);
+                    // Merge field — nilai yang sudah ada tidak ditimpa jika yang baru kosong
+                    for (const [k, v] of Object.entries(fields)) {
+                        const isNew = !kumpulanDataOcr[docName][k] || kumpulanDataOcr[docName][k] === '';
+                        const hasVal = v !== null && v !== undefined && v.toString().trim() !== '';
+                        if (isNew || hasVal) kumpulanDataOcr[docName][k] = v;
+                    }
                 }
-                textEl.innerText = `Halaman ${halaman} — ✓ Selesai`;
+                const docsFound = Object.keys(res.data || {});
+                const label = docsFound.length > 0 ? `✓ (${docsFound.join(', ')})` : '✓ Selesai';
+                textEl.innerText = `Halaman ${halaman} — ${label}`;
                 textEl.className = 'font-medium text-green-600';
                 barEl.className  = barEl.className.replace('bg-blue-600', 'bg-green-500');
                 barEl.style.width = '100%';
@@ -264,13 +286,54 @@
                 throw new Error(res.message || 'Respon error dari server.');
             }
         } catch (e) {
-            textEl.innerText = `Halaman ${halaman} — ✗ Gagal (${e.message})`;
+            const errMsg = e.name === 'AbortError' ? 'Timeout (>100 detik)' : e.message;
+            // Deteksi 429 dari pesan error untuk tampilkan info lebih jelas
+            const is429 = errMsg.includes('429') || errMsg.includes('Rate limit') || errMsg.includes('quota');
+            textEl.innerText = `Halaman ${halaman} — ✗ Gagal (${errMsg})`;
             textEl.className = 'font-medium text-red-500';
             barEl.className  = barEl.className.replace('bg-blue-600', 'bg-red-400');
             barEl.style.width = '100%';
+
+            // Jika 429 — hentikan proses, tampilkan info ke user
+            if (is429) {
+                document.getElementById('modalProgressOcr').classList.add('hidden');
+                document.getElementById('modalProgressOcr').classList.remove('flex');
+                document.getElementById('btnProsesOcr').disabled  = false;
+                document.getElementById('btnProsesOcr').innerText = 'Proses OCR';
+                tampilkanToast(
+                    'Kuota API Gemini habis (429). Coba lagi besok atau isi GEMINI_OCR_API_KEY dengan key kedua di .env',
+                    'error'
+                );
+                return; // hentikan loop
+            }
+        }
+
+        // Jeda 7 detik antar halaman agar tidak kena RPM limit (free tier: ~10 req/menit)
+        if (halaman < total) {
+            await jedaAntar(halaman, total, 7);
         }
 
         await jalankanEkstraksiBeruntun(halaman + 1, total);
+    }
+
+    // Tampilkan countdown "Menunggu Xs..." di progress bar halaman berikutnya
+    function jedaAntar(halamanSelesai, total, detik) {
+        return new Promise(resolve => {
+            const nextHalaman = halamanSelesai + 1;
+            if (nextHalaman > total) { resolve(); return; }
+
+            const nextText = document.getElementById(`textProgress_${nextHalaman}`);
+            let sisa = detik;
+
+            const interval = setInterval(() => {
+                if (nextText) nextText.innerText = `Halaman ${nextHalaman} — Menunggu ${sisa}s...`;
+                sisa--;
+                if (sisa < 0) {
+                    clearInterval(interval);
+                    resolve();
+                }
+            }, 1000);
+        });
     }
 
     // ======================================================================
@@ -291,7 +354,7 @@
                     <span class="text-red-500 text-xl">⚠</span>
                     <div>
                         <p class="text-sm font-semibold text-red-700">Tidak ada dokumen yang dikenali</p>
-                        <p class="text-xs text-red-500 mt-1">Format yang didukung: KTP, Kartu Keluarga, NPWP, Sertifikat Tanah, SPPT PBB, Akta Nikah, Akta Kelahiran, Akta Kematian, BPHTB.</p>
+                        <p class="text-xs text-red-500 mt-1">Dokumen AJB yang didukung: KTP, Kartu Keluarga, Buku Nikah, Sertifikat Tanah (SHM/HGB), SPPT PBB, Bukti Lunas PBB (STTS), NPWP, Surat Persetujuan Suami/Istri.</p>
                     </div>
                 </div>`;
             return;
