@@ -103,8 +103,8 @@
     <!-- ========================================== -->
     <!-- MODAL 2: TINJAUAN & VERIFIKASI DATA (HITL) -->
     <!-- ========================================== -->
-    <div id="modalReviewOcr" class="hidden fixed inset-0 z-50 items-center justify-center bg-black bg-opacity-50 transition-opacity">
-        <div class="bg-white rounded-lg shadow-xl w-full max-w-5xl overflow-hidden h-[90vh] flex flex-col">
+    <div id="modalReviewOcr" class="hidden fixed inset-0 z-50 items-center justify-center bg-black bg-opacity-50 transition-opacity p-4">
+        <div class="bg-white rounded-lg shadow-xl w-full max-w-7xl overflow-hidden h-[92vh] flex flex-col">
             <div class="p-4 border-b flex justify-between items-center bg-gray-50">
                 <h3 class="text-lg font-bold text-gray-800">Tinjauan & Verifikasi Data OCR</h3>
                 <button type="button" onclick="tutupModalReview()" class="text-gray-400 hover:text-gray-600 text-xl font-bold">&times;</button>
@@ -171,106 +171,124 @@
     }
 
     // ======================================================================
-    // MULAI PROSES OCR
+    // MULAI PROSES OCR — 1 Berkas = 1 Request ke Gemini
     // ======================================================================
     async function mulaiProsesOcr() {
         const btn           = document.getElementById('btnProsesOcr');
         const modalProgress = document.getElementById('modalProgressOcr');
         const containerBar  = document.getElementById('containerProgressBar');
 
-        btn.disabled        = true;
-        btn.innerText       = 'Memproses...';
+        btn.disabled  = true;
+        btn.innerText = 'Memproses...';
         modalProgress.classList.remove('hidden');
         modalProgress.classList.add('flex');
-        containerBar.innerHTML = '<p class="text-sm text-gray-500 italic">Menghitung jumlah halaman...</p>';
         kumpulanDataOcr = {};
 
+        // Tampilkan UI loading animasi (bukan per-halaman lagi)
+        containerBar.innerHTML = `
+            <div class="flex flex-col items-center justify-center py-6 gap-4">
+                <div class="relative w-16 h-16">
+                    <div class="absolute inset-0 rounded-full border-4 border-blue-200"></div>
+                    <div class="absolute inset-0 rounded-full border-4 border-blue-600 border-t-transparent animate-spin"></div>
+                </div>
+                <div class="text-center">
+                    <p class="text-sm font-semibold text-gray-700" id="statusOcrText">
+                        Mengirim seluruh dokumen ke Gemini Vision AI...
+                    </p>
+                    <p class="text-xs text-gray-400 mt-1" id="subStatusOcrText">
+                        Semua halaman diproses sekaligus dalam 1 request
+                    </p>
+                </div>
+                <div id="timerDisplay" class="text-xs text-gray-400"></div>
+            </div>`;
+
+        // Tampilkan timer berjalan
+        let elapsed   = 0;
+        const timerEl = document.getElementById('timerDisplay');
+        const timer   = setInterval(() => {
+            elapsed++;
+            if (timerEl) timerEl.innerText = `⏱ ${elapsed}s berlalu...`;
+            // Update pesan sesuai progress waktu
+            const statusEl = document.getElementById('statusOcrText');
+            if (statusEl) {
+                if (elapsed < 10)       statusEl.innerText = 'Mengirim seluruh dokumen ke Gemini Vision AI...';
+                else if (elapsed < 30)  statusEl.innerText = 'Gemini sedang menganalisis semua halaman...';
+                else if (elapsed < 60)  statusEl.innerText = 'Mengekstrak data dari tiap dokumen...';
+                else                    statusEl.innerText = 'Hampir selesai, menyusun hasil ekstraksi...';
+            }
+        }, 1000);
+
         try {
-            const reqCount  = await fetch("{{ route('ocr.count') }}", {
+            // Timeout 3 menit — proses multi-gambar butuh lebih lama
+            const controller = new AbortController();
+            const timeoutId  = setTimeout(() => controller.abort(), 180000);
+
+            const req = await fetch("{{ route('ocr.processDocument') }}", {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrfToken },
                 body: JSON.stringify({ file_path: pathLokalPdf }),
+                signal: controller.signal,
             });
-            const resCount = await reqCount.json();
-            if (resCount.status !== 'success') throw new Error(resCount.message || 'Gagal menghitung halaman.');
+            clearTimeout(timeoutId);
+            clearInterval(timer);
 
-            const totalHalaman  = resCount.total_pages;
-            containerBar.innerHTML = '';
-
-            for (let i = 1; i <= totalHalaman; i++) {
-                containerBar.innerHTML += `
-                    <div id="progressItem_${i}" class="flex flex-col mb-2 opacity-50">
-                        <div class="flex justify-between text-xs mb-1">
-                            <span class="font-medium text-gray-600" id="textProgress_${i}">Halaman ${i} — Menunggu...</span>
-                        </div>
-                        <div class="w-full bg-gray-200 rounded-full h-2">
-                            <div id="barProgress_${i}" class="bg-blue-600 h-2 rounded-full transition-all duration-500 w-0"></div>
-                        </div>
-                    </div>`;
+            // Cek content-type
+            const contentType = req.headers.get('Content-Type') || '';
+            if (!contentType.includes('application/json')) {
+                const htmlText = await req.text();
+                console.error('Server kembalikan non-JSON:', htmlText.substring(0, 300));
+                throw new Error(`Server error (HTTP ${req.status}). Cek log Laravel.`);
             }
 
-            await jalankanEkstraksiBeruntun(1, totalHalaman);
-
-        } catch (error) {
-            tampilkanToast('Gagal memproses OCR: ' + error.message, 'error');
-            modalProgress.classList.add('hidden');
-            modalProgress.classList.remove('flex');
-            btn.disabled  = false;
-            btn.innerText = 'Proses OCR';
-        }
-    }
-
-    // ======================================================================
-    // LOOP EKSTRAKSI PER HALAMAN
-    // ======================================================================
-    async function jalankanEkstraksiBeruntun(halaman, total) {
-        if (halaman > total) {
-            setTimeout(() => {
-                document.getElementById('modalProgressOcr').classList.add('hidden');
-                document.getElementById('modalProgressOcr').classList.remove('flex');
-                bukaModalReview();
-            }, 700);
-            return;
-        }
-
-        const itemEl = document.getElementById(`progressItem_${halaman}`);
-        const textEl = document.getElementById(`textProgress_${halaman}`);
-        const barEl  = document.getElementById(`barProgress_${halaman}`);
-
-        itemEl.classList.remove('opacity-50');
-        textEl.innerText = `Halaman ${halaman} — Mengekstrak...`;
-        textEl.className = 'font-medium text-blue-600';
-        barEl.style.width = '40%';
-
-        try {
-            const req = await fetch("{{ route('ocr.process') }}", {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrfToken },
-                body: JSON.stringify({ file_path: pathLokalPdf, page_number: halaman }),
-            });
             const res = await req.json();
 
             if (res.status === 'success') {
-                const foundDocs = res.data || {};
-                for (const [docName, fields] of Object.entries(foundDocs)) {
-                    if (!kumpulanDataOcr[docName]) kumpulanDataOcr[docName] = {};
-                    Object.assign(kumpulanDataOcr[docName], fields);
-                }
-                textEl.innerText = `Halaman ${halaman} — ✓ Selesai`;
-                textEl.className = 'font-medium text-green-600';
-                barEl.className  = barEl.className.replace('bg-blue-600', 'bg-green-500');
-                barEl.style.width = '100%';
+                kumpulanDataOcr = res.data || {};
+                const totalDocs = Object.keys(kumpulanDataOcr).length;
+                const totalHal  = res.total_pages || '?';
+
+                containerBar.innerHTML = `
+                    <div class="flex items-center gap-3 p-4 bg-green-50 border border-green-200 rounded-lg">
+                        <span class="text-2xl">✅</span>
+                        <div>
+                            <p class="text-sm font-semibold text-green-700">Ekstraksi selesai dalam ${elapsed}s</p>
+                            <p class="text-xs text-green-600 mt-0.5">
+                                ${totalHal} halaman diproses • ${totalDocs} jenis dokumen ditemukan dalam 1 request API
+                            </p>
+                        </div>
+                    </div>`;
+
+                setTimeout(() => {
+                    modalProgress.classList.add('hidden');
+                    modalProgress.classList.remove('flex');
+                    bukaModalReview();
+                }, 1200);
             } else {
                 throw new Error(res.message || 'Respon error dari server.');
             }
-        } catch (e) {
-            textEl.innerText = `Halaman ${halaman} — ✗ Gagal (${e.message})`;
-            textEl.className = 'font-medium text-red-500';
-            barEl.className  = barEl.className.replace('bg-blue-600', 'bg-red-400');
-            barEl.style.width = '100%';
-        }
 
-        await jalankanEkstraksiBeruntun(halaman + 1, total);
+        } catch (e) {
+            clearInterval(timer);
+            const errMsg  = e.name === 'AbortError' ? 'Timeout (>3 menit)' : e.message;
+            const is429   = errMsg.includes('429') || errMsg.includes('Rate limit') || errMsg.includes('quota');
+
+            containerBar.innerHTML = `
+                <div class="flex items-center gap-3 p-4 bg-red-50 border border-red-200 rounded-lg">
+                    <span class="text-2xl">❌</span>
+                    <div>
+                        <p class="text-sm font-semibold text-red-700">Gagal memproses dokumen</p>
+                        <p class="text-xs text-red-500 mt-0.5">${errMsg}</p>
+                        ${is429 ? '<p class="text-xs text-orange-600 mt-1">💡 Kuota RPD habis. Coba besok jam 14.00 WIB atau isi GEMINI_OCR_API_KEY dengan key akun Google lain.</p>' : ''}
+                    </div>
+                </div>`;
+
+            setTimeout(() => {
+                modalProgress.classList.add('hidden');
+                modalProgress.classList.remove('flex');
+                btn.disabled  = false;
+                btn.innerText = 'Proses OCR';
+            }, 4000);
+        }
     }
 
     // ======================================================================
@@ -280,7 +298,7 @@
         const modalReview = document.getElementById('modalReviewOcr');
         modalReview.classList.remove('hidden');
         modalReview.classList.add('flex');
-        document.getElementById('pdfViewerFrame').src = "{{ route('view.pdf') }}?path=" + encodeURIComponent(pathLokalPdf);
+        document.getElementById('pdfViewerFrame').src = "{{ route('view.pdf') }}?path=" + encodeURIComponent(pathLokalPdf) + "#navpanes=0&view=FitH";
 
         const container = document.getElementById('dynamicFormContainer');
         container.innerHTML = '';
@@ -291,7 +309,7 @@
                     <span class="text-red-500 text-xl">⚠</span>
                     <div>
                         <p class="text-sm font-semibold text-red-700">Tidak ada dokumen yang dikenali</p>
-                        <p class="text-xs text-red-500 mt-1">Format yang didukung: KTP, Kartu Keluarga, NPWP, Sertifikat Tanah, SPPT PBB, Akta Nikah, Akta Kelahiran, Akta Kematian, BPHTB.</p>
+                        <p class="text-xs text-red-500 mt-1">Dokumen AJB yang didukung: KTP, Kartu Keluarga, Buku Nikah, Sertifikat Tanah (SHM/HGB), SPPT PBB, Bukti Lunas PBB (STTS), NPWP, Surat Persetujuan Suami/Istri.</p>
                     </div>
                 </div>`;
             return;
@@ -318,17 +336,34 @@
                 const safeValue = (value || '').toString()
                     .replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+                const isLongText = fieldName.includes('Daftar') || 
+                                   fieldName.includes('Kesimpulan') || 
+                                   fieldName.includes('Waris') || 
+                                   safeValue.length > 60 || 
+                                   safeValue.includes('\n');
+
+                const lineCount  = safeValue.split('\n').length;
+                const dynamicRows = Math.min(12, Math.max(5, lineCount + 1));
+
+                const inputControl = isLongText
+                    ? `<textarea id="${inputId}"
+                        name="ocr_data[${docName}][${fieldName}]"
+                        rows="${dynamicRows}"
+                        class="w-full px-3 py-2 border ${borderCls} rounded text-sm transition-colors font-sans whitespace-pre-wrap leading-relaxed"
+                        oninput="this.classList.remove('border-red-400','bg-red-50'); this.classList.add('border-green-400','bg-green-50');">${safeValue}</textarea>`
+                    : `<input type="text"
+                        id="${inputId}"
+                        name="ocr_data[${docName}][${fieldName}]"
+                        value="${safeValue}"
+                        class="w-full px-3 py-2 border ${borderCls} rounded text-sm transition-colors"
+                        oninput="this.classList.remove('border-red-400','bg-red-50'); this.classList.add('border-green-400','bg-green-50');">`;
+
                 fieldHtml += `
                     <div>
                         <label class="flex items-center text-xs font-semibold text-gray-700 mb-1">
                             ${fieldName}${warningBadge}
                         </label>
-                        <input type="text"
-                            id="${inputId}"
-                            name="ocr_data[${docName}][${fieldName}]"
-                            value="${safeValue}"
-                            class="w-full px-3 py-2 border ${borderCls} rounded text-sm transition-colors"
-                            oninput="this.classList.remove('border-red-400','bg-red-50'); this.classList.add('border-green-400','bg-green-50');">
+                        ${inputControl}
                     </div>`;
             }
 
