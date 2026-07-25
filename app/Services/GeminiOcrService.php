@@ -423,4 +423,267 @@ PROMPT;
             default => 'image/jpeg',
         };
     }
+
+    // =========================================================================
+    // MULTI-IMAGE: Kirim semua halaman sekaligus dalam 1 request
+    // =========================================================================
+
+    /**
+     * Ekstrak data dari SEMUA halaman dokumen sekaligus dalam 1 request API.
+     * Jauh lebih hemat RPD dibanding per-halaman (14 halaman = 1 request, bukan 14).
+     *
+     * @param  string[] $imagePaths  Array path absolut gambar tiap halaman (urut dari hal. 1)
+     * @param  int      $totalPages  Total halaman dokumen
+     * @return array    Array data terstruktur seluruh dokumen yang ditemukan
+     */
+    public function extractFromMultipleImages(array $imagePaths, int $totalPages = 0): array
+    {
+        if (empty($this->apiKey)) {
+            throw new \Exception('GEMINI_API_KEY belum dikonfigurasi di file .env');
+        }
+
+        if (empty($imagePaths)) {
+            throw new \Exception('Tidak ada gambar yang dikirim ke Gemini.');
+        }
+
+        $total = $totalPages ?: count($imagePaths);
+        $parts = [];
+
+        // Susun semua gambar dengan label halaman di antara masing-masing
+        foreach ($imagePaths as $i => $imagePath) {
+            if (!file_exists($imagePath)) {
+                Log::warning("Multi-OCR: Gambar halaman " . ($i + 1) . " tidak ditemukan, dilewati.");
+                continue;
+            }
+
+            $parts[] = ['text' => "=== HALAMAN " . ($i + 1) . " DARI {$total} ==="];
+            $parts[] = [
+                'inline_data' => [
+                    'mime_type' => $this->detectMimeType($imagePath),
+                    'data'      => base64_encode(file_get_contents($imagePath)),
+                ],
+            ];
+        }
+
+        // Prompt di akhir, setelah semua gambar
+        $parts[] = ['text' => $this->buildPromptMultiPage($total)];
+
+        $payload = [
+            'contents' => [
+                ['parts' => $parts],
+            ],
+            'generationConfig' => [
+                'temperature'        => 0.0,
+                'response_mime_type' => 'application/json',
+            ],
+        ];
+
+        // Retry dengan exponential backoff untuk 429
+        $maxRetry   = 3;
+        $retryDelay = [15, 30, 60];
+        $response   = null;
+
+        for ($attempt = 1; $attempt <= $maxRetry; $attempt++) {
+            $response = Http::withoutVerifying()
+                ->timeout(180) // multi-image butuh waktu lebih lama
+                ->withHeaders(['Content-Type' => 'application/json'])
+                ->post($this->apiUrl, $payload);
+
+            if ($response->successful()) break;
+
+            $status = $response->status();
+
+            if ($status === 429 && $attempt < $maxRetry) {
+                $wait = $retryDelay[$attempt - 1];
+                Log::warning("Gemini Multi-OCR: Rate limit 429, tunggu {$wait}s (percobaan {$attempt}/{$maxRetry})");
+                sleep($wait);
+                continue;
+            }
+
+            $errorBody = $response->body();
+            $errorJson = json_decode($errorBody, true);
+            $errorMsg  = $errorJson['error']['message'] ?? $errorBody;
+
+            if ($status === 429) {
+                throw new \Exception(
+                    "Rate limit Gemini API (429). Kuota harian (RPD) habis. " .
+                    "Coba lagi besok atau isi GEMINI_OCR_API_KEY di .env dengan key dari akun Google lain."
+                );
+            }
+
+            Log::error("Gemini Multi-OCR API Error", ['status' => $status, 'body' => substr($errorBody, 0, 500)]);
+            throw new \Exception("Gemini API error {$status}: " . substr($errorMsg, 0, 300));
+        }
+
+        $raw         = $response->json();
+        $textContent = $raw['candidates'][0]['content']['parts'][0]['text'] ?? '';
+
+        if (empty($textContent)) {
+            Log::warning("Gemini Multi-OCR: Respons kosong", ['raw' => $raw]);
+            return [];
+        }
+
+        return $this->parseGeminiResponse($textContent, 0);
+    }
+
+    /**
+     * Prompt untuk mode multi-halaman — Gemini menerima semua halaman sekaligus.
+     */
+    private function buildPromptMultiPage(int $totalPages): string
+    {
+        return <<<PROMPT
+Kamu adalah sistem OCR cerdas untuk kantor Notaris & PPAT Indonesia.
+Di atas ini kamu telah menerima {$totalPages} gambar halaman dari SATU berkas persyaratan AJB (Akta Jual Beli).
+Setiap gambar diberi label "=== HALAMAN X DARI {$totalPages} ===" untuk memudahkan identifikasi.
+
+Tugas kamu: Analisis SELURUH halaman dan ekstrak semua data dari SEMUA dokumen yang ada di dalam berkas ini.
+
+Dokumen yang mungkin ada di dalam berkas ini:
+- KTP (Kartu Tanda Penduduk)
+- KK (Kartu Keluarga)
+- Buku Nikah / Surat Cerai / Surat Keterangan Kematian
+- Sertifikat Tanah (SHM / HGB / dll)
+- SPPT PBB (Surat Pemberitahuan Pajak Terhutang Pajak Bumi dan Bangunan)
+- STTS / Bukti Lunas PBB
+- NPWP — HANYA dari KARTU NPWP FISIK (bukan dari field NPWP di dokumen lain)
+- Surat Persetujuan Suami/Istri
+
+INSTRUKSI PENTING:
+1. Identifikasi semua jenis dokumen yang ada di SELURUH {$totalPages} halaman
+2. Ekstrak HANYA data yang benar-benar tertulis/terlihat jelas di gambar
+3. Jika suatu field tidak ada/tidak terbaca, isi dengan string kosong ""
+4. Untuk NIK dan No KK: pastikan tepat 16 digit angka, perbaiki karakter OCR umum (O→0, I→1, l→1)
+5. Untuk tanggal: gunakan format DD-MM-YYYY atau tulis apa adanya
+6. Untuk nama: tulis sesuai di dokumen (HURUF KAPITAL jika memang demikian)
+7. Untuk nomor sertifikat tanah: cari label "No." atau "Nomor" di bagian identitas sertifikat, bukan tahun
+8. Untuk NOP SPPT: format XX.XX.XXX.XXX.XXX-XXXX.X (biasanya 18 digit dengan titik-strip)
+9. KHUSUS NPWP: Ekstrak data NPWP HANYA jika ada KARTU NPWP FISIK (logo npwp/DJP).
+   JANGAN ekstrak NPWP dari field "NPWP Wajib Pajak" di dalam STTS, SPPT PBB, atau dokumen pajak lainnya.
+
+Kembalikan HANYA JSON valid dengan struktur berikut:
+
+{
+  "dokumen_terdeteksi": ["KTP", "KK"],
+  "KTP": {
+    "NIK": "",
+    "Nama Lengkap": "",
+    "Tempat Lahir": "",
+    "Tanggal Lahir": "",
+    "Jenis Kelamin": "",
+    "Golongan Darah": "",
+    "Alamat": "",
+    "RT": "",
+    "RW": "",
+    "Kelurahan/Desa": "",
+    "Kecamatan": "",
+    "Kabupaten/Kota": "",
+    "Provinsi": "",
+    "Agama": "",
+    "Status Perkawinan": "",
+    "Pekerjaan": "",
+    "Kewarganegaraan": "",
+    "Berlaku Hingga": ""
+  },
+  "KK": {
+    "No KK": "",
+    "Kepala Keluarga": "",
+    "Alamat": "",
+    "RT": "",
+    "RW": "",
+    "Kelurahan/Desa": "",
+    "Kecamatan": "",
+    "Kabupaten/Kota": "",
+    "Provinsi": "",
+    "Anggota": [
+      {
+        "No": "",
+        "Nama": "",
+        "NIK": "",
+        "Jenis Kelamin": "",
+        "Tempat Lahir": "",
+        "Tanggal Lahir": "",
+        "Agama": "",
+        "Pendidikan": "",
+        "Pekerjaan": "",
+        "Status Perkawinan": "",
+        "Hubungan Keluarga": "",
+        "Kewarganegaraan": ""
+      }
+    ]
+  },
+  "Buku Nikah": {
+    "Nomor Akta Nikah": "",
+    "Nama Suami": "",
+    "NIK Suami": "",
+    "Nama Istri": "",
+    "NIK Istri": "",
+    "Tanggal Nikah": "",
+    "Tempat Nikah": ""
+  },
+  "Surat Cerai": {
+    "Nomor Putusan": "",
+    "Nama Penggugat": "",
+    "Nama Tergugat": "",
+    "Tanggal Putusan": ""
+  },
+  "Surat Kematian": {
+    "Nama Almarhum": "",
+    "Tanggal Meninggal": "",
+    "Tempat Meninggal": "",
+    "Penyebab": ""
+  },
+  "Sertifikat Tanah": {
+    "Jenis Hak": "",
+    "Nomor Sertifikat": "",
+    "Nomor Induk Bidang (NIB)": "",
+    "Desa/Kelurahan": "",
+    "Kecamatan": "",
+    "Kabupaten/Kota": "",
+    "Provinsi": "",
+    "Luas Tanah (m2)": "",
+    "Atas Nama": "",
+    "Tanggal Terbit": ""
+  },
+  "SPPT PBB": {
+    "Nomor Objek Pajak (NOP)": "",
+    "Tahun Pajak": "",
+    "Nama Wajib Pajak": "",
+    "Alamat Wajib Pajak": "",
+    "Letak Objek Pajak": "",
+    "Luas Tanah (m2)": "",
+    "Luas Bangunan (m2)": "",
+    "Nilai Jual Objek Pajak (NJOP)": "",
+    "PBB Terutang": ""
+  },
+  "Bukti Lunas PBB (STTS)": {
+    "Nomor Objek Pajak (NOP)": "",
+    "Tahun Pajak": "",
+    "Nama Wajib Pajak": "",
+    "Jumlah Bayar": "",
+    "Tanggal Bayar": "",
+    "Bank/Tempat Bayar": "",
+    "Nomor Transaksi": ""
+  },
+  "NPWP": {
+    "No NPWP": "",
+    "Nama Terdaftar": "",
+    "Alamat": "",
+    "KPP": ""
+  },
+  "Surat Persetujuan Suami/Istri": {
+    "Nama Pemberi Persetujuan": "",
+    "NIK Pemberi Persetujuan": "",
+    "Hubungan": "",
+    "Nama Penerima Persetujuan": "",
+    "Keterangan": "",
+    "Tanggal Surat": ""
+  }
+}
+
+PENTING:
+- "dokumen_terdeteksi" berisi semua dokumen yang ditemukan di SELURUH {$totalPages} halaman
+- Jika tidak ada dokumen yang dikenal sama sekali, kembalikan {"dokumen_terdeteksi": [], "catatan": "..."}
+- NPWP hanya dimasukkan jika ada KARTU NPWP FISIK (logo npwp/DJP), bukan sekedar field NPWP di dokumen lain
+PROMPT;
+    }
 }

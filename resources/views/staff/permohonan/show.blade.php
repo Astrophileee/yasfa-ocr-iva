@@ -103,8 +103,8 @@
     <!-- ========================================== -->
     <!-- MODAL 2: TINJAUAN & VERIFIKASI DATA (HITL) -->
     <!-- ========================================== -->
-    <div id="modalReviewOcr" class="hidden fixed inset-0 z-50 items-center justify-center bg-black bg-opacity-50 transition-opacity">
-        <div class="bg-white rounded-lg shadow-xl w-full max-w-5xl overflow-hidden h-[90vh] flex flex-col">
+    <div id="modalReviewOcr" class="hidden fixed inset-0 z-50 items-center justify-center bg-black bg-opacity-50 transition-opacity p-4">
+        <div class="bg-white rounded-lg shadow-xl w-full max-w-7xl overflow-hidden h-[92vh] flex flex-col">
             <div class="p-4 border-b flex justify-between items-center bg-gray-50">
                 <h3 class="text-lg font-bold text-gray-800">Tinjauan & Verifikasi Data OCR</h3>
                 <button type="button" onclick="tutupModalReview()" class="text-gray-400 hover:text-gray-600 text-xl font-bold">&times;</button>
@@ -171,169 +171,124 @@
     }
 
     // ======================================================================
-    // MULAI PROSES OCR
+    // MULAI PROSES OCR — 1 Berkas = 1 Request ke Gemini
     // ======================================================================
     async function mulaiProsesOcr() {
         const btn           = document.getElementById('btnProsesOcr');
         const modalProgress = document.getElementById('modalProgressOcr');
         const containerBar  = document.getElementById('containerProgressBar');
 
-        btn.disabled        = true;
-        btn.innerText       = 'Memproses...';
+        btn.disabled  = true;
+        btn.innerText = 'Memproses...';
         modalProgress.classList.remove('hidden');
         modalProgress.classList.add('flex');
-        containerBar.innerHTML = '<p class="text-sm text-gray-500 italic">Menghitung jumlah halaman...</p>';
         kumpulanDataOcr = {};
 
+        // Tampilkan UI loading animasi (bukan per-halaman lagi)
+        containerBar.innerHTML = `
+            <div class="flex flex-col items-center justify-center py-6 gap-4">
+                <div class="relative w-16 h-16">
+                    <div class="absolute inset-0 rounded-full border-4 border-blue-200"></div>
+                    <div class="absolute inset-0 rounded-full border-4 border-blue-600 border-t-transparent animate-spin"></div>
+                </div>
+                <div class="text-center">
+                    <p class="text-sm font-semibold text-gray-700" id="statusOcrText">
+                        Mengirim seluruh dokumen ke Gemini Vision AI...
+                    </p>
+                    <p class="text-xs text-gray-400 mt-1" id="subStatusOcrText">
+                        Semua halaman diproses sekaligus dalam 1 request
+                    </p>
+                </div>
+                <div id="timerDisplay" class="text-xs text-gray-400"></div>
+            </div>`;
+
+        // Tampilkan timer berjalan
+        let elapsed   = 0;
+        const timerEl = document.getElementById('timerDisplay');
+        const timer   = setInterval(() => {
+            elapsed++;
+            if (timerEl) timerEl.innerText = `⏱ ${elapsed}s berlalu...`;
+            // Update pesan sesuai progress waktu
+            const statusEl = document.getElementById('statusOcrText');
+            if (statusEl) {
+                if (elapsed < 10)       statusEl.innerText = 'Mengirim seluruh dokumen ke Gemini Vision AI...';
+                else if (elapsed < 30)  statusEl.innerText = 'Gemini sedang menganalisis semua halaman...';
+                else if (elapsed < 60)  statusEl.innerText = 'Mengekstrak data dari tiap dokumen...';
+                else                    statusEl.innerText = 'Hampir selesai, menyusun hasil ekstraksi...';
+            }
+        }, 1000);
+
         try {
-            const reqCount  = await fetch("{{ route('ocr.count') }}", {
+            // Timeout 3 menit — proses multi-gambar butuh lebih lama
+            const controller = new AbortController();
+            const timeoutId  = setTimeout(() => controller.abort(), 180000);
+
+            const req = await fetch("{{ route('ocr.processDocument') }}", {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrfToken },
                 body: JSON.stringify({ file_path: pathLokalPdf }),
-            });
-            const resCount = await reqCount.json();
-            if (resCount.status !== 'success') throw new Error(resCount.message || 'Gagal menghitung halaman.');
-
-            const totalHalaman  = resCount.total_pages;
-            containerBar.innerHTML = '';
-
-            for (let i = 1; i <= totalHalaman; i++) {
-                containerBar.innerHTML += `
-                    <div id="progressItem_${i}" class="flex flex-col mb-2 opacity-50">
-                        <div class="flex justify-between text-xs mb-1">
-                            <span class="font-medium text-gray-600" id="textProgress_${i}">Halaman ${i} — Menunggu...</span>
-                        </div>
-                        <div class="w-full bg-gray-200 rounded-full h-2">
-                            <div id="barProgress_${i}" class="bg-blue-600 h-2 rounded-full transition-all duration-500 w-0"></div>
-                        </div>
-                    </div>`;
-            }
-
-            await jalankanEkstraksiBeruntun(1, totalHalaman);
-
-        } catch (error) {
-            tampilkanToast('Gagal memproses OCR: ' + error.message, 'error');
-            modalProgress.classList.add('hidden');
-            modalProgress.classList.remove('flex');
-            btn.disabled  = false;
-            btn.innerText = 'Proses OCR';
-        }
-    }
-
-    // ======================================================================
-    // LOOP EKSTRAKSI PER HALAMAN
-    // ======================================================================
-    async function jalankanEkstraksiBeruntun(halaman, total) {
-        if (halaman > total) {
-            setTimeout(() => {
-                document.getElementById('modalProgressOcr').classList.add('hidden');
-                document.getElementById('modalProgressOcr').classList.remove('flex');
-                bukaModalReview();
-            }, 700);
-            return;
-        }
-
-        const itemEl = document.getElementById(`progressItem_${halaman}`);
-        const textEl = document.getElementById(`textProgress_${halaman}`);
-        const barEl  = document.getElementById(`barProgress_${halaman}`);
-
-        itemEl.classList.remove('opacity-50');
-        textEl.innerText = `Halaman ${halaman} — Mengekstrak...`;
-        textEl.className = 'font-medium text-blue-600';
-        barEl.style.width = '40%';
-
-        try {
-            // Timeout 100 detik — Gemini Vision butuh waktu lebih lama dari Tesseract
-            const controller = new AbortController();
-            const timeoutId  = setTimeout(() => controller.abort(), 100000);
-
-            const req = await fetch("{{ route('ocr.process') }}", {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrfToken },
-                body: JSON.stringify({ file_path: pathLokalPdf, page_number: halaman }),
                 signal: controller.signal,
             });
             clearTimeout(timeoutId);
+            clearInterval(timer);
 
-            // Cek apakah server kembalikan JSON atau HTML (misal: error Laravel)
+            // Cek content-type
             const contentType = req.headers.get('Content-Type') || '';
             if (!contentType.includes('application/json')) {
                 const htmlText = await req.text();
-                console.error(`Halaman ${halaman} — Server kembalikan non-JSON:`, htmlText.substring(0, 300));
+                console.error('Server kembalikan non-JSON:', htmlText.substring(0, 300));
                 throw new Error(`Server error (HTTP ${req.status}). Cek log Laravel.`);
             }
 
             const res = await req.json();
 
             if (res.status === 'success') {
-                const foundDocs = res.data || {};
-                for (const [docName, fields] of Object.entries(foundDocs)) {
-                    if (!kumpulanDataOcr[docName]) kumpulanDataOcr[docName] = {};
-                    // Merge field — nilai yang sudah ada tidak ditimpa jika yang baru kosong
-                    for (const [k, v] of Object.entries(fields)) {
-                        const isNew = !kumpulanDataOcr[docName][k] || kumpulanDataOcr[docName][k] === '';
-                        const hasVal = v !== null && v !== undefined && v.toString().trim() !== '';
-                        if (isNew || hasVal) kumpulanDataOcr[docName][k] = v;
-                    }
-                }
-                const docsFound = Object.keys(res.data || {});
-                const label = docsFound.length > 0 ? `✓ (${docsFound.join(', ')})` : '✓ Selesai';
-                textEl.innerText = `Halaman ${halaman} — ${label}`;
-                textEl.className = 'font-medium text-green-600';
-                barEl.className  = barEl.className.replace('bg-blue-600', 'bg-green-500');
-                barEl.style.width = '100%';
+                kumpulanDataOcr = res.data || {};
+                const totalDocs = Object.keys(kumpulanDataOcr).length;
+                const totalHal  = res.total_pages || '?';
+
+                containerBar.innerHTML = `
+                    <div class="flex items-center gap-3 p-4 bg-green-50 border border-green-200 rounded-lg">
+                        <span class="text-2xl">✅</span>
+                        <div>
+                            <p class="text-sm font-semibold text-green-700">Ekstraksi selesai dalam ${elapsed}s</p>
+                            <p class="text-xs text-green-600 mt-0.5">
+                                ${totalHal} halaman diproses • ${totalDocs} jenis dokumen ditemukan dalam 1 request API
+                            </p>
+                        </div>
+                    </div>`;
+
+                setTimeout(() => {
+                    modalProgress.classList.add('hidden');
+                    modalProgress.classList.remove('flex');
+                    bukaModalReview();
+                }, 1200);
             } else {
                 throw new Error(res.message || 'Respon error dari server.');
             }
+
         } catch (e) {
-            const errMsg = e.name === 'AbortError' ? 'Timeout (>100 detik)' : e.message;
-            // Deteksi 429 dari pesan error untuk tampilkan info lebih jelas
-            const is429 = errMsg.includes('429') || errMsg.includes('Rate limit') || errMsg.includes('quota');
-            textEl.innerText = `Halaman ${halaman} — ✗ Gagal (${errMsg})`;
-            textEl.className = 'font-medium text-red-500';
-            barEl.className  = barEl.className.replace('bg-blue-600', 'bg-red-400');
-            barEl.style.width = '100%';
+            clearInterval(timer);
+            const errMsg  = e.name === 'AbortError' ? 'Timeout (>3 menit)' : e.message;
+            const is429   = errMsg.includes('429') || errMsg.includes('Rate limit') || errMsg.includes('quota');
 
-            // Jika 429 — hentikan proses, tampilkan info ke user
-            if (is429) {
-                document.getElementById('modalProgressOcr').classList.add('hidden');
-                document.getElementById('modalProgressOcr').classList.remove('flex');
-                document.getElementById('btnProsesOcr').disabled  = false;
-                document.getElementById('btnProsesOcr').innerText = 'Proses OCR';
-                tampilkanToast(
-                    'Kuota API Gemini habis (429). Coba lagi besok atau isi GEMINI_OCR_API_KEY dengan key kedua di .env',
-                    'error'
-                );
-                return; // hentikan loop
-            }
+            containerBar.innerHTML = `
+                <div class="flex items-center gap-3 p-4 bg-red-50 border border-red-200 rounded-lg">
+                    <span class="text-2xl">❌</span>
+                    <div>
+                        <p class="text-sm font-semibold text-red-700">Gagal memproses dokumen</p>
+                        <p class="text-xs text-red-500 mt-0.5">${errMsg}</p>
+                        ${is429 ? '<p class="text-xs text-orange-600 mt-1">💡 Kuota RPD habis. Coba besok jam 14.00 WIB atau isi GEMINI_OCR_API_KEY dengan key akun Google lain.</p>' : ''}
+                    </div>
+                </div>`;
+
+            setTimeout(() => {
+                modalProgress.classList.add('hidden');
+                modalProgress.classList.remove('flex');
+                btn.disabled  = false;
+                btn.innerText = 'Proses OCR';
+            }, 4000);
         }
-
-        // Jeda 7 detik antar halaman agar tidak kena RPM limit (free tier: ~10 req/menit)
-        if (halaman < total) {
-            await jedaAntar(halaman, total, 7);
-        }
-
-        await jalankanEkstraksiBeruntun(halaman + 1, total);
-    }
-
-    // Tampilkan countdown "Menunggu Xs..." di progress bar halaman berikutnya
-    function jedaAntar(halamanSelesai, total, detik) {
-        return new Promise(resolve => {
-            const nextHalaman = halamanSelesai + 1;
-            if (nextHalaman > total) { resolve(); return; }
-
-            const nextText = document.getElementById(`textProgress_${nextHalaman}`);
-            let sisa = detik;
-
-            const interval = setInterval(() => {
-                if (nextText) nextText.innerText = `Halaman ${nextHalaman} — Menunggu ${sisa}s...`;
-                sisa--;
-                if (sisa < 0) {
-                    clearInterval(interval);
-                    resolve();
-                }
-            }, 1000);
-        });
     }
 
     // ======================================================================
@@ -343,7 +298,7 @@
         const modalReview = document.getElementById('modalReviewOcr');
         modalReview.classList.remove('hidden');
         modalReview.classList.add('flex');
-        document.getElementById('pdfViewerFrame').src = "{{ route('view.pdf') }}?path=" + encodeURIComponent(pathLokalPdf);
+        document.getElementById('pdfViewerFrame').src = "{{ route('view.pdf') }}?path=" + encodeURIComponent(pathLokalPdf) + "#navpanes=0&view=FitH";
 
         const container = document.getElementById('dynamicFormContainer');
         container.innerHTML = '';

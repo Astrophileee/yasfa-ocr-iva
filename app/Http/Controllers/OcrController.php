@@ -183,7 +183,86 @@ class OcrController extends Controller
     }
 
     // =========================================================================
-    // 3. SIMPAN DATA TERVERIFIKASI KE DATABASE
+    // 2b. PROSES SELURUH DOKUMEN SEKALIGUS — 1 berkas = 1 request Gemini
+    // =========================================================================
+    public function processDocument(Request $request)
+    {
+        ini_set('memory_limit', '-1');
+        set_time_limit(300);
+
+        $tempFiles = [];
+
+        try {
+            $filePath = storage_path('app/public/' . str_replace('public/', '', $request->file_path));
+            $gs       = $this->gsPath();
+
+            if (!$this->isExecutableAvailable($gs)) {
+                throw new \Exception('Ghostscript (gswin64c) belum terinstall atau tidak ditemukan di PATH.');
+            }
+
+            $geminiKey = env('GEMINI_OCR_API_KEY') ?: env('GEMINI_API_KEY', '');
+            if (empty($geminiKey)) {
+                throw new \Exception('GEMINI_API_KEY belum dikonfigurasi di file .env');
+            }
+
+            // Hitung jumlah halaman
+            $totalPages = $this->getPdfPageCount($filePath);
+
+            // Render SEMUA halaman ke JPEG (DPI lebih rendah supaya ukuran file lebih kecil)
+            $tempDir   = storage_path('app/public/temp_ocr');
+            if (!File::exists($tempDir)) File::makeDirectory($tempDir, 0755, true);
+
+            $sessionId  = time() . '_' . rand(1000, 9999);
+            $imagePaths = [];
+
+            for ($page = 1; $page <= $totalPages; $page++) {
+                $jpgPath     = $tempDir . "/doc_{$sessionId}_p{$page}.jpg";
+                $tempFiles[] = $jpgPath;
+
+                $gsCommand = "\"{$gs}\" -dNOPAUSE -dBATCH -sDEVICE=jpeg -r200 -dJPEGQ=85 "
+                    . "-dFirstPage={$page} -dLastPage={$page} "
+                    . "-sOutputFile=\"{$jpgPath}\" \"{$filePath}\" 2>&1";
+
+                exec($gsCommand, $gsOut, $gsRet);
+
+                if (File::exists($jpgPath)) {
+                    $imagePaths[] = $jpgPath;
+                } else {
+                    \Illuminate\Support\Facades\Log::warning("Ghostscript skip halaman {$page}");
+                }
+            }
+
+            if (empty($imagePaths)) {
+                throw new \Exception('Tidak ada halaman yang berhasil di-render oleh Ghostscript.');
+            }
+
+            // Kirim SEMUA gambar ke Gemini dalam 1 request
+            $geminiService = new GeminiOcrService();
+            $extractedData = $geminiService->extractFromMultipleImages($imagePaths, $totalPages);
+
+            // Bersihkan semua file sementara
+            foreach ($tempFiles as $tmp) {
+                if (File::exists($tmp)) File::delete($tmp);
+            }
+
+            return response()->json([
+                'status'      => 'success',
+                'total_pages' => $totalPages,
+                'data'        => $extractedData,
+            ]);
+
+        } catch (\Throwable $e) {
+            foreach ($tempFiles as $tmp) {
+                if (File::exists($tmp)) File::delete($tmp);
+            }
+            \Illuminate\Support\Facades\Log::error("OCR processDocument Error: " . $e->getMessage());
+            return response()->json([
+                'status'  => 'error',
+                'message' => $e->getMessage(),
+            ], 500);
+        }
+    }
+
     // =========================================================================
     public function saveVerifiedData(Request $request)
     {
