@@ -152,7 +152,9 @@ Analisis gambar halaman dokumen ini dan ekstrak semua data yang terlihat.
 Dokumen ini adalah bagian dari berkas persyaratan AJB (Akta Jual Beli) yang mungkin berisi:
 - KTP (Kartu Tanda Penduduk)
 - KK (Kartu Keluarga)
+- Akta Kelahiran
 - Buku Nikah / Surat Cerai / Surat Keterangan Kematian
+- Surat Keterangan Waris
 - Sertifikat Tanah (SHM / HGB / dll)
 - SPPT PBB (Surat Pemberitahuan Pajak Terhutang Pajak Bumi dan Bangunan)
 - STTS / Bukti Lunas PBB
@@ -227,6 +229,14 @@ Kembalikan HANYA JSON valid dengan struktur berikut (isi hanya dokumen yang ADA 
       }
     ]
   },
+  "Akta Kelahiran": {
+    "Nomor Akta Kelahiran": "",
+    "Nama Lengkap Anak": "",
+    "Tempat Lahir": "",
+    "Tanggal Lahir": "",
+    "Nama Ayah": "",
+    "Nama Ibu": ""
+  },
   "Buku Nikah": {
     "Nomor Akta Nikah": "",
     "Nama Suami": "",
@@ -247,6 +257,21 @@ Kembalikan HANYA JSON valid dengan struktur berikut (isi hanya dokumen yang ADA 
     "Tanggal Meninggal": "",
     "Tempat Meninggal": "",
     "Penyebab": ""
+  },
+  "Surat Keterangan Waris": {
+    "Nomor Surat Waris": "",
+    "Nama Pewaris": "",
+    "Tanggal Meninggal Pewaris": "",
+    "Daftar Ahli Waris": [
+      {
+        "Nama": "",
+        "NIK": "",
+        "Hubungan": ""
+      }
+    ],
+    "Kesimpulan / Pernyataan Waris": "",
+    "Disahkan Oleh": "",
+    "Tanggal Surat": ""
   },
   "Sertifikat Tanah": {
     "Jenis Hak": "",
@@ -359,9 +384,11 @@ PROMPT;
         $keyMapping = [
             'KTP'                          => 'KTP',
             'KK'                           => 'Kartu Keluarga',
+            'Akta Kelahiran'               => 'Akta Kelahiran',
             'Buku Nikah'                   => 'Buku Nikah',
             'Surat Cerai'                  => 'Surat Cerai',
             'Surat Kematian'               => 'Surat Keterangan Kematian',
+            'Surat Keterangan Waris'       => 'Surat Keterangan Waris',
             'Sertifikat Tanah'             => 'Sertifikat Tanah',
             'SPPT PBB'                     => 'SPPT PBB',
             'Bukti Lunas PBB (STTS)'       => 'Bukti Lunas PBB (STTS)',
@@ -392,6 +419,41 @@ PROMPT;
                         $label = "Anggota {$num}";
                         if (!empty($hub)) $label .= " ({$hub})";
                         $docData[$label] = trim("{$nama}" . (!empty($nik) ? " — {$nik}" : ''));
+                    }
+                }
+            }
+
+            // Khusus Surat Keterangan Waris: flatten array / teks Daftar Ahli Waris menjadi Ahli Waris 1, Ahli Waris 2, dst
+            if ($docType === 'Surat Keterangan Waris' && isset($docData['Daftar Ahli Waris'])) {
+                $waris = $docData['Daftar Ahli Waris'];
+                unset($docData['Daftar Ahli Waris']);
+
+                if (is_array($waris)) {
+                    $count = 1;
+                    foreach ($waris as $item) {
+                        if (is_array($item)) {
+                            $nama = $item['Nama'] ?? '';
+                            $nik  = $item['NIK'] ?? '';
+                            $hub  = $item['Hubungan'] ?? $item['Hubungan/Keterangan'] ?? $item['Keterangan'] ?? '';
+                            $val  = trim("{$nama}" . (!empty($nik) ? " — NIK: {$nik}" : '') . (!empty($hub) ? " ({$hub})" : ''));
+                        } else {
+                            $val = trim(preg_replace('/^\d+[\.\)]\s*/', '', (string)$item));
+                        }
+
+                        if (!empty($val)) {
+                            $docData["Ahli Waris {$count}"] = $val;
+                            $count++;
+                        }
+                    }
+                } elseif (is_string($waris)) {
+                    $lines = preg_split('/\r\n|\r|\n/', $waris);
+                    $count = 1;
+                    foreach ($lines as $line) {
+                        $cleanLine = trim(preg_replace('/^\d+[\.\)]\s*/', '', $line));
+                        if (!empty($cleanLine)) {
+                            $docData["Ahli Waris {$count}"] = $cleanLine;
+                            $count++;
+                        }
                     }
                 }
             }
@@ -541,7 +603,9 @@ Tugas kamu: Analisis SELURUH halaman dan ekstrak semua data dari SEMUA dokumen y
 Dokumen yang mungkin ada di dalam berkas ini:
 - KTP (Kartu Tanda Penduduk)
 - KK (Kartu Keluarga)
+- Akta Kelahiran
 - Buku Nikah / Surat Cerai / Surat Keterangan Kematian
+- Surat Keterangan Waris
 - Sertifikat Tanah (SHM / HGB / dll)
 - SPPT PBB (Surat Pemberitahuan Pajak Terhutang Pajak Bumi dan Bangunan)
 - STTS / Bukti Lunas PBB
@@ -611,6 +675,14 @@ Kembalikan HANYA JSON valid dengan struktur berikut:
       }
     ]
   },
+  "Akta Kelahiran": {
+    "Nomor Akta Kelahiran": "",
+    "Nama Lengkap Anak": "",
+    "Tempat Lahir": "",
+    "Tanggal Lahir": "",
+    "Nama Ayah": "",
+    "Nama Ibu": ""
+  },
   "Buku Nikah": {
     "Nomor Akta Nikah": "",
     "Nama Suami": "",
@@ -631,6 +703,21 @@ Kembalikan HANYA JSON valid dengan struktur berikut:
     "Tanggal Meninggal": "",
     "Tempat Meninggal": "",
     "Penyebab": ""
+  },
+  "Surat Keterangan Waris": {
+    "Nomor Surat Waris": "",
+    "Nama Pewaris": "",
+    "Tanggal Meninggal Pewaris": "",
+    "Daftar Ahli Waris": [
+      {
+        "Nama": "",
+        "NIK": "",
+        "Hubungan": ""
+      }
+    ],
+    "Kesimpulan / Pernyataan Waris": "",
+    "Disahkan Oleh": "",
+    "Tanggal Surat": ""
   },
   "Sertifikat Tanah": {
     "Jenis Hak": "",

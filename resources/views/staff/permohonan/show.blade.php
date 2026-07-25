@@ -336,17 +336,27 @@
                 const safeValue = (value || '').toString()
                     .replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+                const isLongText = safeValue.length > 70 || fieldName.includes('Kesimpulan') || fieldName.includes('Pernyataan') || fieldName.includes('Catatan');
+
+                const inputControl = isLongText
+                    ? `<textarea id="${inputId}"
+                            name="ocr_data[${docName}][${fieldName}]"
+                            rows="3"
+                            class="w-full px-3 py-2 border ${borderCls} rounded text-sm transition-colors"
+                            oninput="this.classList.remove('border-red-400','bg-red-50'); this.classList.add('border-green-400','bg-green-50');">${safeValue}</textarea>`
+                    : `<input type="text"
+                            id="${inputId}"
+                            name="ocr_data[${docName}][${fieldName}]"
+                            value="${safeValue}"
+                            class="w-full px-3 py-2 border ${borderCls} rounded text-sm transition-colors"
+                            oninput="this.classList.remove('border-red-400','bg-red-50'); this.classList.add('border-green-400','bg-green-50');">`;
+
                 fieldHtml += `
                     <div>
                         <label class="flex items-center text-xs font-semibold text-gray-700 mb-1">
                             ${fieldName}${warningBadge}
                         </label>
-                        <input type="text"
-                            id="${inputId}"
-                            name="ocr_data[${docName}][${fieldName}]"
-                            value="${safeValue}"
-                            class="w-full px-3 py-2 border ${borderCls} rounded text-sm transition-colors"
-                            oninput="this.classList.remove('border-red-400','bg-red-50'); this.classList.add('border-green-400','bg-green-50');">
+                        ${inputControl}
                     </div>`;
             }
 
